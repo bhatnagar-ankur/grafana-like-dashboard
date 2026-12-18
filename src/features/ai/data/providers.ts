@@ -1,0 +1,266 @@
+/**
+ * Natural-language panel providers.
+ *
+ * One interface, several implementations, chosen at runtime by what is
+ * available. The model never returns UI or code — it returns a PanelSpec draft
+ * that is validated against the live catalog before anything renders.
+ *
+ * Fallback order: the serverless proxy (key hidden, rate-limited), then
+ * recorded fixtures, then the local grammar. The demo therefore works with no
+ * key, no network and no quota, which matters more for an interview than any
+ * single clever path.
+ */
+
+import { makePanel, VIZ_TYPES, type PanelSpec, type VizType } from "../../dashboards/domain/panelSpec";
+import { RANGES, type RangeKey } from "../../../shared/time";
+import { ambiguousMatches, rankFields, repairField, type Repair } from "./repair";
+import { FIXTURES } from "./fixtures";
+import type { CatalogEntry } from "../../dashboards/domain/panelSpec";
+
+export interface ClarifyOption {
+  label: string;
+  stream: string;
+  field: string;
+}
+
+export type ParseResult =
+  | { kind: "panel"; spec: PanelSpec; repairs: Repair[]; source: ProviderName; range?: RangeKey }
+  | { kind: "clarify"; question: string; options: ClarifyOption[]; source: ProviderName }
+  | { kind: "refuse"; reason: string; source: ProviderName };
+
+export type ProviderName = "model" | "recorded" | "local";
+
+export interface ParseContext {
+  fleetId: string;
+  range: RangeKey;
+}
+
+/** The raw draft shape the model is asked for — deliberately small. */
+export interface PanelDraft {
+  title?: string;
+  viz?: string;
+  stream?: string;
+  field?: string;
+  aggregation?: string;
+  groupBy?: string | null;
+  range?: string;
+  clarify?: { question: string; options: Array<{ label: string; stream: string; field: string }> };
+}
+
+const AGGREGATIONS = ["avg", "min", "max", "sum", "count", "last", "p95"] as const;
+const GROUPINGS = ["fleet", "region", "model", "firmware", "device"] as const;
+
+function asViz(value: string | undefined, fallback: VizType): VizType {
+  return (VIZ_TYPES as readonly string[]).includes(value ?? "") ? (value as VizType) : fallback;
+}
+
+function asAggregation(value: string | undefined, fallback: PanelSpec["query"]["aggregation"]) {
+  return (AGGREGATIONS as readonly string[]).includes(value ?? "")
+    ? (value as PanelSpec["query"]["aggregation"])
+    : fallback;
+}
+
+function asGroupBy(value: string | null | undefined): PanelSpec["query"]["groupBy"] {
+  return (GROUPINGS as readonly string[]).includes(value ?? "") ? (value as PanelSpec["query"]["groupBy"]) : null;
+}
+
+function asRange(value: string | undefined): RangeKey | undefined {
+  return RANGES.find((r) => r.key === value)?.key;
+}
+
+/**
+ * Turn a draft into a validated spec. This is the only path by which any
+ * provider's output becomes a panel, so every provider gets the same checks.
+ */
+export function draftToResult(draft: PanelDraft, prompt: string, source: ProviderName): ParseResult {
+  if (draft.clarify && draft.clarify.options.length > 1) {
+    return { kind: "clarify", question: draft.clarify.question, options: draft.clarify.options, source };
+  }
+
+  const stream = draft.stream ?? "";
+  const field = draft.field ?? "";
+  const outcome = repairField(stream, field);
+
+  if (!outcome.ok) {
+    const guesses = rankFields(`${stream} ${field} ${prompt}`, 3);
+    if (guesses.length > 0) {
+      return {
+        kind: "clarify",
+        question: `I could not match “${field || prompt}” to a field. Did you mean one of these?`,
+        options: guesses.map(toOption),
+        source,
+      };
+    }
+    return { kind: "refuse", reason: `Nothing in the catalog matches “${prompt}”.`, source };
+  }
+
+  const viz = asViz(draft.viz, "timeseries");
+  const spec = makePanel({
+    title: draft.title?.slice(0, 80) || defaultTitle(outcome.stream, outcome.fieldKey),
+    viz,
+    stream: outcome.stream,
+    field: outcome.fieldKey,
+    aggregation: asAggregation(draft.aggregation, viz === "stat" || viz === "gauge" ? "last" : "avg"),
+    groupBy: asGroupBy(draft.groupBy),
+    layout: { w: viz === "stat" || viz === "gauge" ? 3 : 6, h: viz === "stat" || viz === "gauge" ? 6 : 7 },
+    createdBy: "ai",
+    prompt,
+  });
+
+  return { kind: "panel", spec, repairs: outcome.repairs, source, range: asRange(draft.range) };
+}
+
+function toOption(entry: CatalogEntry): ClarifyOption {
+  return { label: `${entry.label} (${entry.stream})`, stream: entry.stream, field: entry.field };
+}
+
+function defaultTitle(stream: string, field: string): string {
+  const entry = rankFields(`${stream} ${field}`, 1)[0];
+  return entry?.label ?? `${stream}.${field}`;
+}
+
+/* ------------------------------------------------------------- providers */
+
+export interface NlPanelProvider {
+  name: ProviderName;
+  available: () => boolean;
+  parse: (prompt: string, context: ParseContext, signal?: AbortSignal) => Promise<ParseResult | null>;
+}
+
+/** The serverless proxy. The key lives in its environment, never in the bundle. */
+export const modelProvider: NlPanelProvider = {
+  name: "model",
+  available: () => true,
+  parse: async (prompt, context, signal) => {
+    try {
+      const response = await fetch("/api/nl-panel", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ prompt, context }),
+        signal,
+      });
+      if (!response.ok) return null;
+      const draft = (await response.json()) as PanelDraft;
+      return draftToResult(draft, prompt, "model");
+    } catch {
+      return null;
+    }
+  },
+};
+
+/** Recorded responses for a known prompt set, so a demo cannot fail live. */
+export const recordedProvider: NlPanelProvider = {
+  name: "recorded",
+  available: () => true,
+  parse: async (prompt) => {
+    const needle = prompt.toLowerCase().trim();
+    const hit = FIXTURES.find((f) => f.match.every((token) => needle.includes(token)));
+    return hit ? draftToResult(hit.draft, prompt, "recorded") : null;
+  },
+};
+
+/**
+ * Local grammar. Not a model — a keyword matcher over the same catalog, with
+ * the same validation and the same clarification behaviour. It exists so the
+ * feature degrades into something honest rather than into an error.
+ */
+export const localProvider: NlPanelProvider = {
+  name: "local",
+  available: () => true,
+  parse: async (prompt) => {
+    const text = prompt.toLowerCase();
+
+    const ambiguous = ambiguousMatches(stripIntent(text));
+    if (ambiguous.length > 1) {
+      return {
+        kind: "clarify",
+        question: "That could be a few different fields. Which one did you mean?",
+        options: ambiguous.map(toOption),
+        source: "local",
+      };
+    }
+
+    const best = rankFields(stripIntent(text), 1)[0];
+    if (!best) return { kind: "refuse", reason: `Nothing in the catalog matches “${prompt}”.`, source: "local" };
+
+    const viz: VizType = /\btable\b|\blist\b/.test(text)
+      ? "table"
+      : /\bbar\b|\bcompare\b|\bby (model|region|firmware|fleet)\b/.test(text)
+        ? "bar"
+        : /\bgauge\b|\bdial\b/.test(text)
+          ? "gauge"
+          : /\bdistribution\b|\bhistogram\b|\bspread\b/.test(text)
+            ? "histogram"
+            : /\bstate\b|\btimeline\b|\bmode\b/.test(text)
+              ? "stateTimeline"
+              : /\bcurrent\b|\blatest\b|\bright now\b|\bsingle\b|\bstat\b/.test(text)
+                ? "stat"
+                : "timeseries";
+
+    const groupBy = /\bby model\b/.test(text)
+      ? "model"
+      : /\bby region\b/.test(text)
+        ? "region"
+        : /\bby firmware\b/.test(text)
+          ? "firmware"
+          : /\bby fleet\b/.test(text)
+            ? "fleet"
+            : null;
+
+    const aggregation = /\bmax(imum)?\b|\bhottest\b|\bpeak\b/.test(text)
+      ? "max"
+      : /\bmin(imum)?\b|\blowest\b/.test(text)
+        ? "min"
+        : /\btotal\b|\bsum\b/.test(text)
+          ? "sum"
+          : /\bcount\b|\bhow many\b/.test(text)
+            ? "count"
+            : "avg";
+
+    return draftToResult(
+      {
+        viz,
+        stream: best.stream,
+        field: best.field,
+        aggregation,
+        groupBy,
+        range: detectRange(text),
+        title: best.label,
+      },
+      prompt,
+      "local",
+    );
+  },
+};
+
+/** Words that describe the request rather than the data, removed before matching. */
+function stripIntent(text: string): string {
+  return text
+    .replace(/\b(show|me|the|a|an|of|for|over|in|on|last|past|chart|graph|panel|please|add|create|plot)\b/g, " ")
+    .replace(/\b\d+\s*(m|min|mins|minutes|h|hr|hrs|hours|d|days|w|weeks)\b/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function detectRange(text: string): RangeKey | undefined {
+  if (/\b(15|fifteen)\s*(m|min)/.test(text)) return "15m";
+  if (/\b(1|one)\s*(h|hour)/.test(text)) return "1h";
+  if (/\b(6|six)\s*(h|hour)/.test(text)) return "6h";
+  if (/\b(24|twenty.?four)\s*(h|hour)|\bday\b|\btoday\b/.test(text)) return "24h";
+  if (/\b(7|seven)\s*(d|day)|\bweek\b/.test(text)) return "7d";
+  return undefined;
+}
+
+/** Try each provider in order; the first usable answer wins. */
+export async function parsePrompt(
+  prompt: string,
+  context: ParseContext,
+  signal?: AbortSignal,
+): Promise<ParseResult> {
+  for (const provider of [modelProvider, recordedProvider, localProvider]) {
+    if (!provider.available()) continue;
+    const result = await provider.parse(prompt, context, signal);
+    if (result) return result;
+  }
+  return { kind: "refuse", reason: "No provider could read that request.", source: "local" };
+}

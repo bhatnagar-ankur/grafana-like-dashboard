@@ -1,0 +1,114 @@
+/**
+ * The query contract, shared by the Worker and the main thread.
+ *
+ * The important shape here is QueryResult: a discriminated union, not an array
+ * plus a few booleans. Every panel state the UI can render corresponds to a
+ * variant, so no panel can forget to handle one — the type checker will not let
+ * it. "Empty" carries a reason, because "no devices match your filters" and
+ * "this stream has never reported" need different wording and different actions.
+ */
+
+export type Aggregation = "avg" | "min" | "max" | "sum" | "count" | "last" | "p95";
+
+/**
+ * Two shapes of answer, because two families of visualization need different
+ * data. A line chart wants a series over time; a table or a histogram wants one
+ * row per device at the latest reading. Asking the Worker for the right shape
+ * is far cheaper than shipping a series per device and reducing it on the main
+ * thread.
+ */
+export type QueryMode = "timeseries" | "snapshot";
+
+export interface QueryRequest {
+  mode?: QueryMode;
+  stream: string;
+  fields: string[];
+  /** Device selection. Omit deviceId for fleet scope. */
+  fleetId?: string;
+  deviceId?: string;
+  region?: string;
+  model?: string;
+  firmware?: string;
+  /** Absolute window in epoch ms, already resolved from the relative picker. */
+  from: number;
+  to: number;
+  /** Fleet scope requires one; device scope ignores it. */
+  aggregation?: Aggregation;
+  /** Split a fleet query into one series per group. */
+  groupBy?: "fleet" | "region" | "model" | "firmware" | "device";
+  /** Downsample target. The Worker never sends more points than the panel has pixels. */
+  maxPoints?: number;
+  /** Cap on returned series (timeseries) or rows (snapshot). */
+  seriesLimit?: number;
+}
+
+/** One device's latest reading. Tables, histograms and per-device bars read these. */
+export interface SnapshotRow {
+  deviceId: string;
+  value: number;
+  lastAt: number;
+  stale: boolean;
+  health: string;
+  model: string;
+  firmware: string;
+  region: string;
+}
+
+export type Point = readonly [t: number, v: number];
+
+export interface Series {
+  key: string;
+  label: string;
+  points: Point[];
+  /** Last reading this series actually has, epoch ms. */
+  lastAt: number;
+  /** True when lastAt is older than the stream cadence allows. */
+  stale: boolean;
+  /** How many underlying devices this series aggregates. 1 under device scope. */
+  deviceCount: number;
+  /** Of those, how many are stale and therefore excluded from the aggregate. */
+  staleCount: number;
+}
+
+export interface Freshness {
+  /** Newest reading across all series, epoch ms. */
+  lastAt: number;
+  expectedEverySec: number;
+  stale: boolean;
+  /** Devices in scope that are not reporting. Shown as a badge, never hidden. */
+  staleCount: number;
+  totalCount: number;
+}
+
+export type EmptyReason = "no-devices" | "no-data-in-range" | "never-reported";
+
+export interface QueryError {
+  code: "worker-fault" | "bad-request" | "aborted";
+  message: string;
+}
+
+/** What the Worker sends back. */
+export type QueryResponse =
+  | { status: "ok"; series: Series[]; rows: SnapshotRow[]; freshness: Freshness; tookMs: number }
+  | { status: "empty"; reason: EmptyReason; tookMs: number }
+  | { status: "error"; error: QueryError; tookMs: number };
+
+/** What a panel actually renders against — the response plus the in-flight state. */
+export type QueryResult =
+  | { status: "loading" }
+  | { status: "ok"; series: Series[]; rows: SnapshotRow[]; freshness: Freshness; tookMs: number }
+  | { status: "empty"; reason: EmptyReason }
+  | { status: "error"; error: QueryError; retry: () => void };
+
+/** Worker wire protocol. */
+export interface WorkerRequestMessage {
+  id: number;
+  request: QueryRequest;
+  /** Demo affordance: force a state so the review can see it on demand. */
+  fault?: "error" | "empty" | "slow" | null;
+}
+
+export interface WorkerResponseMessage {
+  id: number;
+  response: QueryResponse;
+}

@@ -1,14 +1,25 @@
-import { Link, NavLink, Outlet } from 'react-router-dom'
+import { Link, NavLink, Outlet, useNavigate } from 'react-router-dom'
+import { CommandPalette } from './CommandPalette'
+import { BytebeamLogo } from '../shared/brand/BytebeamLogo'
+import { useAuth } from '../features/auth/data/authStore'
 
 export function AppShell() {
+  const user = useAuth((s) => s.user)
+  const logout = useAuth((s) => s.logout)
+  const navigate = useNavigate()
+
+  function onLogout() {
+    logout()
+    navigate('/login', { replace: true })
+  }
+
   return (
     <div className="app-shell">
+      {/* Command palette is chrome for the signed-in app, not the login screen. */}
+      <CommandPalette />
       <aside className="sidebar" aria-label="Primary navigation">
-        <Link className="brand" to="/dashboards">
-          <span className="brand-mark" aria-hidden="true">
-            O
-          </span>
-          <span>Observability</span>
+        <Link className="brand" to="/dashboards" aria-label="Bytebeam — Dashboards">
+          <BytebeamLogo height={22} />
         </Link>
         <nav>
           <NavLink
@@ -20,7 +31,16 @@ export function AppShell() {
             Dashboards
           </NavLink>
         </nav>
-        <div className="sidebar-footer">Workspace</div>
+        <div className="sidebar-footer">
+          {user && (
+            <span className="sidebar-user" title={user}>
+              Signed in as <strong>{user}</strong>
+            </span>
+          )}
+          <button type="button" className="sidebar-logout" onClick={onLogout}>
+            Log out
+          </button>
+        </div>
       </aside>
       <div className="main-column">
         <header className="topbar">

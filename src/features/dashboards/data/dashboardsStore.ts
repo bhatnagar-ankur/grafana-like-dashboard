@@ -14,7 +14,7 @@ import { get as idbGet, set as idbSet } from "idb-keyval";
 import { dashboardSchema, makePanel, newPanelId, type Dashboard, type PanelSpec } from "../domain/panelSpec";
 import { compact, findSlot, type Box } from "../domain/gridEngine";
 
-const STORE_KEY = "dashlight.dashboard";
+const STORE_KEY = "byteprism.dashboard";
 export const SCHEMA_VERSION = 3;
 
 interface Persisted {

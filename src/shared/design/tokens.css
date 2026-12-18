@@ -2,7 +2,7 @@
    file; keeping the import there avoids pulling the framework in twice. */
 
 /* ---------------------------------------------------------------------------
-   Dashlight design tokens — direction B "Depot".
+   BytePrism design tokens — direction B "Depot".
    Light-first: the primary user is a service engineer on a tablet, outdoors.
    Every colour, space and motion value in the app comes from here. No component
    may write a raw hex or px colour.

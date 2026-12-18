@@ -12,7 +12,7 @@ import { setFaults } from "../shared/query/queryClient";
 export type Theme = "light" | "dark";
 export type ForcedFault = "error" | "empty" | "slow" | null;
 
-const THEME_KEY = "dashlight.theme";
+const THEME_KEY = "byteprism.theme";
 
 function initialTheme(): Theme {
   const stored = localStorage.getItem(THEME_KEY);

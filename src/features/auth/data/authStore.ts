@@ -15,7 +15,7 @@
 
 import { create } from 'zustand'
 
-const USER_KEY = 'dashlight.user'
+const USER_KEY = 'byteprism.user'
 
 function initialUser(): string | null {
   return localStorage.getItem(USER_KEY) ?? sessionStorage.getItem(USER_KEY)

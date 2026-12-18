@@ -1,0 +1,237 @@
+/**
+ * PanelShell — the chrome every panel type shares.
+ *
+ * All six states live here, so no visualization has to remember to implement
+ * them and none of them can drift apart. Freshness rides on the successful
+ * result, which means staleness is rendered for free by every panel type that
+ * will ever be added.
+ */
+
+import type { ReactNode } from "react";
+import type { EmptyReason, Freshness, QueryResult, Series, SnapshotRow } from "../../../shared/query/types";
+import { ago } from "../../../shared/time";
+
+interface PanelShellProps {
+  title: string;
+  subtitle?: string;
+  result: QueryResult;
+  /** A later fetch is in flight for the data already on screen (live tick,
+   *  filter change) — shows a quiet dot, never tears the panel down to a
+   *  skeleton. True loading (no data yet) is read off result.status instead. */
+  refreshing?: boolean;
+  /** Stretch the body to the panel's height, for panels inside the grid. */
+  fill?: boolean;
+  /** Rendered only in the ok state, so children never handle undefined data. */
+  children: (data: { series: Series[]; rows: SnapshotRow[]; freshness: Freshness }) => ReactNode;
+  onClearFilters?: () => void;
+  onWidenRange?: () => void;
+  onExplain?: () => void;
+  explaining?: boolean;
+  summary?: { text: string; source: "model" | "computed" } | null;
+  onDismissSummary?: () => void;
+  /** Slot for the grid's drag handle and panel menu. */
+  actions?: ReactNode;
+}
+
+const EMPTY_COPY: Record<EmptyReason, { title: string; body: string; action?: "clear" | "widen" }> = {
+  "no-devices": {
+    title: "No devices match these filters",
+    body: "Nothing in scope reports this stream. Loosen a filter to bring devices back.",
+    action: "clear",
+  },
+  "no-data-in-range": {
+    title: "No readings in this window",
+    body: "Devices are in scope but reported nothing here. A wider range usually finds the last reading.",
+    action: "widen",
+  },
+  "never-reported": {
+    title: "This stream has never reported",
+    body: "The devices in scope have not sent this stream at all. Check the device, or pick another stream.",
+  },
+};
+
+function Skeleton() {
+  return (
+    <div className="animate-pulse" aria-hidden="true">
+      <div className="flex h-[110px] items-end gap-[3px] border-b border-l border-grid px-1 pb-1">
+        {[38, 52, 44, 61, 55, 72, 66, 80, 74, 88, 82, 94].map((h, i) => (
+          <div key={i} className="flex-1 rounded-sm bg-grid" style={{ height: `${h}%` }} />
+        ))}
+      </div>
+      <div className="mt-3 h-2 w-24 rounded-full bg-grid" />
+      <span className="sr-only">Loading</span>
+    </div>
+  );
+}
+
+function FreshnessBadge({ freshness }: { freshness: Freshness }) {
+  const label = ago(freshness.lastAt);
+
+  if (freshness.stale) {
+    return (
+      <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-warn/15 px-2 py-0.5 font-mono text-[12px] text-warn-ink">
+        <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
+          <circle cx="5" cy="5" r="4" fill="none" stroke="currentColor" strokeWidth="1.5" />
+          <path d="M5 2.6v2.6l1.6 1" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+        </svg>
+        stale · {label}
+      </span>
+    );
+  }
+
+  return (
+    <span className="shrink-0 font-mono text-[12px] text-muted" title={`Expected every ${freshness.expectedEverySec}s`}>
+      {label}
+    </span>
+  );
+}
+
+export function PanelShell({
+  title,
+  subtitle,
+  result,
+  refreshing = false,
+  fill = false,
+  children,
+  onClearFilters,
+  onWidenRange,
+  onExplain,
+  explaining,
+  summary,
+  onDismissSummary,
+  actions,
+}: PanelShellProps) {
+  const body = fill ? "min-h-0 flex-1 overflow-hidden @container" : "@container";
+
+  return (
+    <section
+      className={
+        "@container flex flex-col rounded-[var(--radius-panel)] bg-surface p-[var(--spacing-panel)] shadow-[0_1px_2px_rgba(11,11,11,0.08),0_4px_12px_rgba(11,11,11,0.05)] dark:shadow-none dark:ring-1 dark:ring-line-strong" +
+        (fill ? " h-full" : "")
+      }
+      aria-busy={result.status === "loading"}
+    >
+      <header className="mb-2.5 flex items-start justify-between gap-2">
+        <div className="min-w-0">
+          <h2 className="truncate text-[14px] font-semibold text-ink">{title}</h2>
+          {/* Drops before the title ever does: on a narrow panel, two
+              truncated lines is worse than one, and the full string is
+              still one hover away. */}
+          {subtitle && (
+            <p className="@max-[200px]:hidden mt-0.5 truncate font-mono text-[12px] text-muted" title={subtitle}>
+              {subtitle}
+            </p>
+          )}
+        </div>
+        <div className="flex shrink-0 items-center gap-1.5">
+          {refreshing && (
+            <span
+              aria-hidden="true"
+              className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-accent"
+              title="Updating"
+            />
+          )}
+          {result.status === "ok" && <FreshnessBadge freshness={result.freshness} />}
+          {actions}
+        </div>
+      </header>
+
+      <div className={body}>
+        {result.status === "loading" && <Skeleton />}
+
+        {result.status === "empty" && (
+          <div className="flex h-full min-w-0 flex-col items-start justify-center gap-1.5 py-2">
+            <p className="text-[13px] font-medium text-ink">{EMPTY_COPY[result.reason].title}</p>
+            <p className="max-w-[46ch] text-[12px] leading-relaxed text-muted">{EMPTY_COPY[result.reason].body}</p>
+            {EMPTY_COPY[result.reason].action === "clear" && onClearFilters && (
+              <button
+                type="button"
+                onClick={onClearFilters}
+                className="mt-1.5 min-h-[36px] rounded-[var(--radius-control)] bg-accent px-3 text-[13px] font-medium text-accent-ink"
+              >
+                Clear filters
+              </button>
+            )}
+            {EMPTY_COPY[result.reason].action === "widen" && onWidenRange && (
+              <button
+                type="button"
+                onClick={onWidenRange}
+                className="mt-1.5 min-h-[36px] rounded-[var(--radius-control)] bg-accent px-3 text-[13px] font-medium text-accent-ink"
+              >
+                Widen to the next range
+              </button>
+            )}
+          </div>
+        )}
+
+        {result.status === "error" && (
+          <div className="flex h-full flex-col items-start justify-center gap-1.5 py-2">
+            <p className="flex items-center gap-1.5 text-[13px] font-medium text-crit-ink">
+              <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
+                <circle cx="7" cy="7" r="6" fill="none" stroke="currentColor" strokeWidth="1.5" />
+                <path d="M7 4v3.6M7 9.8v.6" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+              </svg>
+              Query failed
+            </p>
+            <p className="max-w-[46ch] font-mono text-[12px] leading-relaxed text-muted">{result.error.message}</p>
+            <button
+              type="button"
+              onClick={result.retry}
+              className="mt-1.5 min-h-[36px] rounded-[var(--radius-control)] border border-line-strong px-3 text-[13px] font-medium text-ink"
+            >
+              Retry
+            </button>
+          </div>
+        )}
+
+        {result.status === "ok" && children({ series: result.series, rows: result.rows, freshness: result.freshness })}
+      </div>
+
+      {result.status === "ok" && (
+        <footer className="mt-2 flex h-[22px] shrink-0 items-center justify-between gap-2">
+          {/* One line, always. A wrapping footer steals height from small
+              panels, which is how a stat tile ends up with its number cut in
+              half. */}
+          <p
+            className="truncate font-mono text-[12px] text-warn-ink"
+            title={
+              result.freshness.staleCount > 0
+                ? `${result.freshness.staleCount} of ${result.freshness.totalCount} devices are not reporting and are excluded from this panel`
+                : undefined
+            }
+          >
+            {result.freshness.staleCount > 0
+              ? `${result.freshness.staleCount}/${result.freshness.totalCount} not reporting`
+              : ""}
+          </p>
+          {onExplain && (
+            <button
+              type="button"
+              onClick={onExplain}
+              disabled={explaining}
+              className="shrink-0 rounded-full border border-line-strong px-2.5 py-1 text-[12px] text-muted hover:text-ink disabled:opacity-60"
+            >
+              {explaining ? "Reading…" : "Explain"}
+            </button>
+          )}
+        </footer>
+      )}
+
+      {summary && (
+        <div className="mt-2 rounded-[8px] bg-sunken p-2.5">
+          <p className="text-[12px] leading-relaxed text-ink">{summary.text}</p>
+          <div className="mt-1.5 flex items-center justify-between">
+            <span className="font-mono text-[12px] text-muted">
+              {summary.source === "model" ? "phrased by model · figures computed" : "computed locally"}
+            </span>
+            {onDismissSummary && (
+              <button type="button" onClick={onDismissSummary} className="text-[12px] text-muted hover:text-ink">
+                Dismiss
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}

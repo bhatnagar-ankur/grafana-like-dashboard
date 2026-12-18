@@ -1,0 +1,156 @@
+/**
+ * Command palette.
+ *
+ * Every action the toolbar offers is reachable from the keyboard here, which
+ * is what makes the dashboard operable without a pointer. Opened with
+ * Ctrl/Cmd-K; arrow keys and Enter; Escape closes and returns focus.
+ */
+
+import { useEffect, useMemo, useRef, useState } from "react";
+import { FLEETS } from "../shared/catalog/fleet";
+import { RANGES } from "../shared/time";
+import { useDashboard } from "../features/dashboards/data/dashboardsStore";
+import { useScope } from "../features/scope/data/scopeStore";
+import { useUi } from "./uiStore";
+
+interface Command {
+  id: string;
+  label: string;
+  hint?: string;
+  run: () => void;
+}
+
+export function CommandPalette() {
+  const [open, setOpen] = useState(false);
+  const [filter, setFilter] = useState("");
+  const [index, setIndex] = useState(0);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const restoreTo = useRef<HTMLElement | null>(null);
+
+  const setFleet = useScope((s) => s.setFleet);
+  const setRange = useScope((s) => s.setRange);
+  const setDevice = useScope((s) => s.setDevice);
+  const toggleLive = useScope((s) => s.toggleLive);
+  const toggleTheme = useUi((s) => s.toggleTheme);
+  const setForcedFault = useUi((s) => s.setForcedFault);
+  const requestAutoFit = useUi((s) => s.requestAutoFit);
+  const resetToSeed = useDashboard((s) => s.resetToSeed);
+  const loadStress = useDashboard((s) => s.loadStressDashboard);
+
+  const commands = useMemo<Command[]>(
+    () => [
+      { id: "ask", label: "Add a panel by description", hint: "focus the ask bar", run: () => document.getElementById("ask")?.focus() },
+      ...FLEETS.map((f) => ({ id: `fleet-${f.id}`, label: `Switch to ${f.name}`, hint: `${f.size} devices`, run: () => setFleet(f.id) })),
+      ...RANGES.map((r) => ({ id: `range-${r.key}`, label: `Time range: ${r.label}`, run: () => setRange(r.key) })),
+      { id: "fleet-scope", label: "Back to fleet scope", run: () => setDevice(null) },
+      { id: "live", label: "Toggle live updates", run: toggleLive },
+      { id: "theme", label: "Toggle light and dark theme", run: toggleTheme },
+      { id: "autofit", label: "Auto-fit panels to the page", hint: "no scrolling, stays readable", run: requestAutoFit },
+      { id: "stress", label: "Load the 24-panel stress dashboard", hint: "for measuring", run: loadStress },
+      { id: "seed", label: "Reset to the default dashboard", run: resetToSeed },
+      { id: "fault-slow", label: "Force every panel slow", run: () => setForcedFault("slow") },
+      { id: "fault-empty", label: "Force every panel empty", run: () => setForcedFault("empty") },
+      { id: "fault-error", label: "Force every panel to error", run: () => setForcedFault("error") },
+      { id: "fault-none", label: "Clear the forced panel state", run: () => setForcedFault(null) },
+    ],
+    [setFleet, setRange, setDevice, toggleLive, toggleTheme, loadStress, resetToSeed, setForcedFault, requestAutoFit],
+  );
+
+  const matches = useMemo(() => {
+    const needle = filter.toLowerCase().trim();
+    if (!needle) return commands;
+    return commands.filter((c) => c.label.toLowerCase().includes(needle));
+  }, [commands, filter]);
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        restoreTo.current = document.activeElement as HTMLElement;
+        setOpen((v) => !v);
+        setFilter("");
+        setIndex(0);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  useEffect(() => {
+    if (open) inputRef.current?.focus();
+    else restoreTo.current?.focus();
+  }, [open]);
+
+  if (!open) return null;
+
+  const close = () => setOpen(false);
+  const choose = (command: Command | undefined) => {
+    if (!command) return;
+    command.run();
+    close();
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-40 flex items-start justify-center bg-[rgba(11,11,11,0.3)] pt-[12vh]"
+      onClick={close}
+      role="presentation"
+    >
+      <div
+        role="dialog"
+        aria-label="Command palette"
+        aria-modal="true"
+        onClick={(event) => event.stopPropagation()}
+        className="w-[min(520px,92vw)] overflow-hidden rounded-[12px] border border-line bg-surface shadow-[0_18px_50px_rgba(11,11,11,0.25)]"
+      >
+        <input
+          ref={inputRef}
+          value={filter}
+          placeholder="Type a command…"
+          aria-label="Command"
+          aria-activedescendant={matches[index] ? `cmd-${matches[index]!.id}` : undefined}
+          onChange={(e) => {
+            setFilter(e.target.value);
+            setIndex(0);
+          }}
+          onKeyDown={(event) => {
+            if (event.key === "Escape") close();
+            if (event.key === "ArrowDown") {
+              event.preventDefault();
+              setIndex((i) => Math.min(i + 1, matches.length - 1));
+            }
+            if (event.key === "ArrowUp") {
+              event.preventDefault();
+              setIndex((i) => Math.max(i - 1, 0));
+            }
+            if (event.key === "Enter") {
+              event.preventDefault();
+              choose(matches[index]);
+            }
+          }}
+          className="w-full border-b border-line bg-surface px-4 py-3 text-[14px] text-ink outline-none placeholder:text-muted"
+        />
+        <ul role="listbox" aria-label="Commands" className="max-h-[320px] overflow-y-auto py-1">
+          {matches.map((command, i) => (
+            <li
+              key={command.id}
+              id={`cmd-${command.id}`}
+              role="option"
+              aria-selected={i === index}
+              onMouseEnter={() => setIndex(i)}
+              onClick={() => choose(command)}
+              className={
+                "flex cursor-pointer items-center justify-between gap-3 px-4 py-2 text-[13px] " +
+                (i === index ? "bg-accent-weak text-ink" : "text-muted")
+              }
+            >
+              <span>{command.label}</span>
+              {command.hint && <span className="font-mono text-[12px] text-muted">{command.hint}</span>}
+            </li>
+          ))}
+          {matches.length === 0 && <li className="px-4 py-3 text-[13px] text-muted">No matching command</li>}
+        </ul>
+      </div>
+    </div>
+  );
+}

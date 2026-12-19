@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { autoFit, compact, findSlot, moveBy, overlaps, reflow, resizeBy, resolve, type Box } from "./gridEngine";
+import { autoFit, clamp, compact, findSlot, MAX_H, moveBy, overlaps, reflow, resizeBy, resolve, type Box } from "./gridEngine";
 
 const box = (id: string, x: number, y: number, w = 3, h = 3): Box => ({ id, x, y, w, h });
 const rows = (boxes: Box[]) => boxes.reduce((max, b) => Math.max(max, b.y + b.h), 0);
@@ -76,6 +76,20 @@ describe("resizeBy", () => {
     const out = resizeBy([box("a", 0, 0, 3, 3)], "a", -10, -10);
     expect(out[0]!.w).toBeGreaterThanOrEqual(2);
     expect(out[0]!.h).toBeGreaterThanOrEqual(3);
+  });
+
+  it("never grows past panelLayoutSchema's own height cap", () => {
+    // A persisted layout with h > 16 fails dashboardSchema outright — this
+    // must stop at the cap, not just get rejected later at the store layer.
+    const out = resizeBy([box("a", 0, 0, 3, 3)], "a", 0, 50);
+    expect(out[0]!.h).toBe(MAX_H);
+  });
+});
+
+describe("clamp", () => {
+  it("caps height at MAX_H in both directions", () => {
+    expect(clamp(box("a", 0, 0, 3, 999)).h).toBe(MAX_H);
+    expect(clamp(box("a", 0, 0, 3, -999)).h).toBeGreaterThanOrEqual(3);
   });
 });
 

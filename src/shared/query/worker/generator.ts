@@ -161,13 +161,20 @@ export function aggregateSeries(
     let lo = Infinity;
     let hi = -Infinity;
     const samples: number[] = aggregation === "p95" ? [] : [];
+    // An enum's "average" across devices is tallied by state, not summed —
+    // there is no such thing as state index 1.6. See below.
+    const enumCounts = field.kind === "enum" ? new Map<number, number>() : null;
 
     for (let i = 0; i < devices.length; i++) {
       if (t > silence[i]!) continue;
       const d = devices[i]!;
       const v = field.kind === "enum" ? sampleEnum(d, streamName, field, t) : sampleField(d, streamName, field, t, now);
-      sum += v;
       count++;
+      if (enumCounts) {
+        enumCounts.set(v, (enumCounts.get(v) ?? 0) + 1);
+        continue;
+      }
+      sum += v;
       if (v < lo) lo = v;
       if (v > hi) hi = v;
       if (aggregation === "p95") samples.push(v);
@@ -176,28 +183,44 @@ export function aggregateSeries(
     if (count === 0) continue;
 
     let value: number;
-    switch (aggregation) {
-      case "min":
-        value = lo;
-        break;
-      case "max":
-        value = hi;
-        break;
-      case "sum":
-        value = sum;
-        break;
-      case "count":
-        value = count;
-        break;
-      case "p95": {
-        samples.sort((a, b) => a - b);
-        value = samples[Math.min(Math.floor(samples.length * 0.95), samples.length - 1)]!;
-        break;
+    if (enumCounts) {
+      // The plurality state across the group, for every aggregation choice —
+      // averaging or summing category indices would describe a state nobody
+      // in the group actually reported. Ties favour the lower index, so the
+      // result is deterministic regardless of iteration order.
+      let bestValue = 0;
+      let bestCount = -1;
+      for (const [v, c] of enumCounts) {
+        if (c > bestCount || (c === bestCount && v < bestValue)) {
+          bestValue = v;
+          bestCount = c;
+        }
       }
-      case "last":
-      case "avg":
-      default:
-        value = sum / count;
+      value = bestValue;
+    } else {
+      switch (aggregation) {
+        case "min":
+          value = lo;
+          break;
+        case "max":
+          value = hi;
+          break;
+        case "sum":
+          value = sum;
+          break;
+        case "count":
+          value = count;
+          break;
+        case "p95": {
+          samples.sort((a, b) => a - b);
+          value = samples[Math.min(Math.floor(samples.length * 0.95), samples.length - 1)]!;
+          break;
+        }
+        case "last":
+        case "avg":
+        default:
+          value = sum / count;
+      }
     }
 
     points.push([t, value]);

@@ -20,7 +20,7 @@ test.describe('scope', () => {
     await expect(page.getByRole('button', { name: '24h' })).toHaveAttribute('aria-pressed', 'true')
   })
 
-  test('picking a device moves the dashboard into device scope', async ({ page }) => {
+  test('picking a device moves the dashboard into device scope, and it survives a reload', async ({ page }) => {
     await signIn(page)
 
     const device = page.getByLabel('Device', { exact: true })
@@ -31,6 +31,16 @@ test.describe('scope', () => {
 
     await expect(page).toHaveURL(new RegExp(`device=${firstDevice}`))
     await expect(device).toHaveValue(firstDevice as string)
+    // Not just the control and the URL — the scope chip, and therefore the
+    // panels behind it, must actually have switched.
+    await expect(page.getByText('device scope')).toBeVisible()
+
+    // The link is the contract: reopening it must restore the same device,
+    // not fall back to "All devices" while the URL still names one.
+    await page.reload()
+    await expect(page.getByText('Restoring your dashboard…')).toBeHidden()
+    await expect(device).toHaveValue(firstDevice as string)
+    await expect(page.getByText('device scope')).toBeVisible()
   })
 
   test('the theme toggle switches themes and the choice persists', async ({ page }) => {

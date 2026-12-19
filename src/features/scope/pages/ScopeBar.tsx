@@ -10,7 +10,7 @@
  * device scope — the same panels, re-interpreted.
  */
 
-import { devicesIn, FLEETS } from "../../../shared/catalog/fleet";
+import { devicesIn, FLEETS, getDevice } from "../../../shared/catalog/fleet";
 import { RANGES } from "../../../shared/time";
 import { useScope } from "../data/scopeStore";
 import { useUi } from "../../../app/uiStore";
@@ -32,6 +32,13 @@ export function ScopeBar() {
   // A short, readable slice — the full picker with search arrives in Phase 2.
   const devices = devicesIn(fleetId).slice(0, 40);
   const regions = [...new Set(devicesIn(fleetId).map((d) => d.region))];
+
+  // The currently-scoped device can come from outside that slice — picked
+  // from a table row, say. The <select> must still show it, or the control
+  // silently lies: it would fall back to "All devices (fleet scope)" while
+  // every panel on the page is actually reading one device.
+  const selectedDevice = deviceId ? getDevice(deviceId) : undefined;
+  const deviceOptions = selectedDevice && !devices.some((d) => d.id === selectedDevice.id) ? [selectedDevice, ...devices] : devices;
 
   return (
     <div className="flex flex-wrap items-center gap-2 border-b border-line bg-canvas px-5 py-3">
@@ -56,7 +63,7 @@ export function ScopeBar() {
         onChange={(e) => setDevice(e.target.value || null)}
       >
         <option value="">All devices (fleet scope)</option>
-        {devices.map((d) => (
+        {deviceOptions.map((d) => (
           <option key={d.id} value={d.id}>
             {d.id}
             {d.health !== "live" ? ` · ${d.health}` : ""}

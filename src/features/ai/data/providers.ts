@@ -11,8 +11,9 @@
  * single clever path.
  */
 
-import { makePanel, VIZ_TYPES, type PanelSpec, type VizType } from "../../dashboards/domain/panelSpec";
+import { fieldExists, makePanel, VIZ_TYPES, type PanelSpec, type VizType } from "../../dashboards/domain/panelSpec";
 import { RANGES, type RangeKey } from "../../../shared/time";
+import { getField } from "../../../shared/catalog/streams";
 import { ambiguousMatches, rankFields, repairField, type Repair } from "./repair";
 import { FIXTURES } from "./fixtures";
 import type { CatalogEntry } from "../../dashboards/domain/panelSpec";
@@ -74,7 +75,16 @@ function asRange(value: string | undefined): RangeKey | undefined {
  */
 export function draftToResult(draft: PanelDraft, prompt: string, source: ProviderName): ParseResult {
   if (draft.clarify && draft.clarify.options.length > 1) {
-    return { kind: "clarify", question: draft.clarify.question, options: draft.clarify.options, source };
+    // Model output is never trusted structurally — an option naming a
+    // stream/field pair that is not in the catalog must not reach the user as
+    // something safe to click; choosing it would build a panel that can only
+    // ever query an unknown field.
+    const validOptions = draft.clarify.options.filter((o) => fieldExists(o.stream, o.field));
+    if (validOptions.length > 1) {
+      return { kind: "clarify", question: draft.clarify.question, options: validOptions, source };
+    }
+    // Fewer than two real options survived — fall through to the ordinary
+    // repair/ranking path below, which only ever offers catalog-backed guesses.
   }
 
   const stream = draft.stream ?? "";
@@ -92,6 +102,19 @@ export function draftToResult(draft: PanelDraft, prompt: string, source: Provide
       };
     }
     return { kind: "refuse", reason: `Nothing in the catalog matches “${prompt}”.`, source };
+  }
+
+  const matchedField = getField(outcome.stream, outcome.fieldKey);
+  if (matchedField?.kind === "text") {
+    // No viz in this app has a textual value to show — Series points and
+    // SnapshotRow.value are both numbers (see query.worker.ts). Refusing here
+    // means the ask bar says so, rather than creating a panel that can only
+    // ever come back "Query failed".
+    return {
+      kind: "refuse",
+      reason: `"${matchedField.label}" is a text field and has no numeric value to chart.`,
+      source,
+    };
   }
 
   const viz = asViz(draft.viz, "timeseries");

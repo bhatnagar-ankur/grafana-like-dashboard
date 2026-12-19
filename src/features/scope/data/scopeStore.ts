@@ -39,7 +39,11 @@ export const useScope = create<ScopeState>((set) => ({
   tick: 0,
   live: true,
 
-  setFleet: (fleetId) => set({ fleetId, deviceId: null, scope: "fleet" }),
+  // Region is cleared along with device: a region from the old fleet is not
+  // guaranteed to exist in the new one, and a leftover value that silently
+  // matches nothing would strand every panel on an empty dashboard while the
+  // region control itself still reads "All regions".
+  setFleet: (fleetId) => set({ fleetId, deviceId: null, region: null, scope: "fleet" }),
   // Picking a device is what switches the dashboard into device scope — one
   // dashboard definition, two reading levels.
   setDevice: (deviceId) => set({ deviceId, scope: deviceId ? "device" : "fleet" }),

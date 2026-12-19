@@ -12,12 +12,15 @@ import { expect, test } from '@playwright/test'
 import { panel, signIn } from './fixtures'
 
 test.describe('dashboard', () => {
-  test('the seeded dashboard renders its panels', async ({ page }) => {
+  test('the seeded dashboard renders all seven panels, none of them broken', async ({ page }) => {
     await signIn(page)
 
     const panels = page.getByRole('group', { name: /, row \d+, column \d+/ })
     await expect(panels.first()).toBeVisible()
-    expect(await panels.count()).toBeGreaterThan(0)
+    // The exact count from seedDashboard() — "more than zero" would still
+    // pass with six panels silently missing.
+    await expect(panels).toHaveCount(7)
+    await expect(page.getByText('Query failed')).toHaveCount(0)
   })
 
   test('a panel asked for in plain language is added and survives a reload', async ({ page }) => {

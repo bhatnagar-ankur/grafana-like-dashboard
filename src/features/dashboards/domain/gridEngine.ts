@@ -24,10 +24,15 @@ export interface Box {
 
 export const MIN_W = 2;
 export const MIN_H = 3;
+// Must match panelLayoutSchema's own h bound (panelSpec.ts) — a box clamp
+// cannot let a keyboard resize walk past what a panel can actually be saved
+// with. w already has a ceiling (the column count); h needs its own, since
+// there is no equivalent natural limit to fall back on.
+export const MAX_H = 16;
 
 export function clamp(box: Box, columns = COLUMNS): Box {
   const w = Math.max(MIN_W, Math.min(box.w, columns));
-  const h = Math.max(MIN_H, box.h);
+  const h = Math.max(MIN_H, Math.min(box.h, MAX_H));
   const x = Math.max(0, Math.min(box.x, columns - w));
   const y = Math.max(0, box.y);
   return { ...box, x, y, w, h };

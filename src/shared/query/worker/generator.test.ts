@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { DEVICES, devicesIn, selectDevices } from "../../catalog/fleet";
-import { getField } from "../../catalog/streams";
-import { aggregateSeries, deviceSeries, lastSeenAt, sampleField } from "./generator";
+import { getField, getStream } from "../../catalog/streams";
+import { aggregateSeries, deviceSeries, lastSeenAt, sampleEnum, sampleField } from "./generator";
 
 const device = DEVICES.find((d) => d.health === "live")!;
 const dead = DEVICES.find((d) => d.health === "dead")!;
@@ -33,27 +33,86 @@ describe("determinism", () => {
 
 describe("silence", () => {
   it("stops producing points after a device's last reading", () => {
-    const series = deviceSeries(dead, "battery", "cell_temp_max_c", NOW - 6 * 3_600_000, NOW, NOW);
+    // A 24h window, comfortably longer than the longest a "dead" device can be
+    // silent (~12h, see fleet.ts's silenceFor) — a shorter window risks every
+    // point already being excluded, which would pass this test vacuously no
+    // matter what deviceSeries actually did.
+    const series = deviceSeries(dead, "battery", "cell_temp_max_c", NOW - 24 * 3_600_000, NOW, NOW);
     const cutoff = lastSeenAt(dead, NOW);
     expect(series).not.toBeNull();
+    expect(series!.points.length).toBeGreaterThan(0);
     for (const [t] of series!.points) expect(t).toBeLessThanOrEqual(cutoff);
   });
 
   it("counts silent devices rather than averaging over them", () => {
     const devices = devicesIn("pilot-pnq");
-    const out = aggregateSeries(
-      devices,
-      "battery",
-      "cell_temp_max_c",
-      NOW - 3_600_000,
-      NOW,
-      NOW,
-      "avg",
-      30,
-    );
+    const stream = getStream("battery")!;
+    const field = getField("battery", "cell_temp_max_c")!;
+    const from = NOW - 3_600_000;
+    const to = NOW;
+    const out = aggregateSeries(devices, "battery", "cell_temp_max_c", from, to, NOW, "avg", 30);
     expect(out).not.toBeNull();
-    expect(out!.staleCount).toBeGreaterThan(0);
-    expect(out!.staleCount).toBeLessThan(devices.length);
+    expect(out!.points.length).toBeGreaterThan(0);
+
+    // Recompute, independently of aggregateSeries's own bookkeeping, what
+    // "average over only the devices still reporting at this bucket" should
+    // be — a devices-still-reporting filter, not aggregateSeries's internal
+    // sum/count. A bug that let a silent device's value leak into the sum
+    // would move this value measurably; this would not catch it.
+    for (const [t, value] of out!.points) {
+      const reporting = devices.filter((d) => t <= lastSeenAt(d, NOW));
+      expect(reporting.length).toBeGreaterThan(0);
+      const expectedAvg = reporting.reduce((sum, d) => sum + sampleField(d, "battery", field, t, NOW), 0) / reporting.length;
+      expect(value).toBeCloseTo(expectedAvg, 6);
+    }
+
+    const expectedStaleCount = devices.filter((d) => lastSeenAt(d, NOW) < to - stream.cadenceSec * 3000).length;
+    expect(out!.staleCount).toBe(expectedStaleCount);
+    expect(expectedStaleCount).toBeGreaterThan(0);
+    expect(expectedStaleCount).toBeLessThan(devices.length);
+  });
+});
+
+describe("enum aggregation", () => {
+  it("reports the plurality state across devices, never a fractional average of indices", () => {
+    const devices = devicesIn("zypp-del").slice(0, 40);
+    const field = getField("vehicle", "mode")!;
+    const from = NOW - 600_000;
+    const to = NOW;
+    const out = aggregateSeries(devices, "vehicle", "mode", from, to, NOW, "avg", 2);
+    expect(out).not.toBeNull();
+    expect(out!.points.length).toBeGreaterThan(0);
+
+    for (const [t, value] of out!.points) {
+      expect(Number.isInteger(value)).toBe(true);
+      expect(value).toBeGreaterThanOrEqual(0);
+      expect(value).toBeLessThan(field.values!.length);
+
+      // Independently tally the plurality state the same way a human would —
+      // the implementation's answer must be one of the states that actually
+      // won the most votes among devices still reporting at this bucket.
+      const tally = new Map<number, number>();
+      for (const d of devices) {
+        if (t > lastSeenAt(d, NOW)) continue;
+        const v = sampleEnum(d, "vehicle", field, t);
+        tally.set(v, (tally.get(v) ?? 0) + 1);
+      }
+      const maxVotes = Math.max(...tally.values());
+      const winners = [...tally.entries()].filter(([, c]) => c === maxVotes).map(([v]) => v);
+      expect(winners).toContain(value);
+    }
+  });
+
+  it("every bucket's value is a real state, never an average no device reported", () => {
+    // Guards specifically against the historical bug: summing/averaging enum
+    // indices across devices (e.g. 1.49, landing between "charge" and "idle")
+    // produced a state nobody in the group actually reported.
+    const devices = devicesIn("zypp-del").slice(0, 100);
+    const out = aggregateSeries(devices, "vehicle", "mode", NOW - 3_600_000, NOW, NOW, "last", 10)!;
+    expect(out.points.length).toBeGreaterThan(0);
+    for (const [, value] of out.points) {
+      expect(Number.isInteger(value)).toBe(true);
+    }
   });
 });
 

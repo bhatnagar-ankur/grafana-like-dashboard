@@ -40,7 +40,9 @@ function groupKey(device: Device, groupBy: QueryRequest["groupBy"]): string {
   }
 }
 
-function handle(request: QueryRequest, fault: WorkerRequestMessage["fault"]): QueryResponse {
+/** Exported so tests can call the Worker's request handling directly, with no
+ *  `postMessage` round trip and no webworker environment required. */
+export function handle(request: QueryRequest, fault: WorkerRequestMessage["fault"]): QueryResponse {
   const started = performance.now();
   const took = () => Math.round((performance.now() - started) * 10) / 10;
 
@@ -56,10 +58,22 @@ function handle(request: QueryRequest, fault: WorkerRequestMessage["fault"]): Qu
     return { status: "error", error: { code: "bad-request", message: `Unknown stream "${request.stream}"` }, tookMs: took() };
   }
   const fieldKey = request.fields[0];
-  if (!fieldKey || !stream.fields.some((f) => f.key === fieldKey)) {
+  const field = fieldKey ? getField(request.stream, fieldKey) : undefined;
+  if (!field) {
     return {
       status: "error",
       error: { code: "bad-request", message: `Unknown field "${fieldKey}" on ${request.stream}` },
+      tookMs: took(),
+    };
+  }
+  if (field.kind === "text") {
+    // Series points and SnapshotRow.value are both numbers — no code path has
+    // a textual value to put there. Fabricating one is exactly the kind of
+    // misrepresentation this app exists to avoid, so this is refused outright
+    // rather than silently coerced.
+    return {
+      status: "error",
+      error: { code: "bad-request", message: `"${field.label}" is a text field and has no numeric value to chart.` },
       tookMs: took(),
     };
   }
@@ -87,13 +101,19 @@ function handle(request: QueryRequest, fault: WorkerRequestMessage["fault"]): Qu
     // One row per device at its own last reading. A device that stopped
     // reporting still appears — flagged, with the age of its last value —
     // rather than vanishing from the table as though it never existed.
-    const field = getField(request.stream, fieldKey)!;
     const limit = request.seriesLimit ?? 200;
+
+    // Staleness is counted over the whole matching fleet, not just the rows a
+    // capped table actually renders — a 200-row limit on a 1,200-device fleet
+    // must not make the "X not reporting" count look smaller than it is.
+    for (const device of devices) {
+      const seen = Math.min(lastSeenAt(device, now), request.to);
+      if (now - seen > stream.cadenceSec * 3000) staleTotal++;
+    }
+
     for (const device of devices.slice(0, limit)) {
       const seen = Math.min(lastSeenAt(device, now), request.to);
-      if (seen < request.from) continue;
       const stale = now - seen > stream.cadenceSec * 3000;
-      if (stale) staleTotal++;
       rows.push({
         deviceId: device.id,
         value:
@@ -132,6 +152,15 @@ function handle(request: QueryRequest, fault: WorkerRequestMessage["fault"]): Qu
   } else {
     // Fleet scope: aggregate, optionally split into groups.
     const aggregation = request.aggregation ?? "avg";
+
+    // Staleness is a property of the whole matching fleet, not of however many
+    // groups actually get drawn — capping the legend to the top N groups (or a
+    // group being entirely silent and so producing no points) must not make
+    // the fleet look healthier than it is.
+    for (const device of devices) {
+      if (now - lastSeenAt(device, now) > stream.cadenceSec * 3000) staleTotal++;
+    }
+
     const groups = new Map<string, Device[]>();
     if (request.groupBy) {
       for (const d of devices) {
@@ -153,13 +182,15 @@ function handle(request: QueryRequest, fault: WorkerRequestMessage["fault"]): Qu
     for (const [key, members] of ordered) {
       const agg = aggregateSeries(members, request.stream, fieldKey, request.from, request.to, now, aggregation, maxPoints);
       if (!agg || agg.points.length === 0) continue;
-      staleTotal += agg.staleCount;
       series.push({
         key,
         label: key === "all" ? `${aggregation} across ${members.length}` : key,
         points: agg.points as Point[],
         lastAt: agg.lastAt,
-        stale: false,
+        // A group reads as stale only when every one of its members is —
+        // partial silence is already visible via staleCount/deviceCount, and
+        // drawing the whole line stale would hide the data that is still live.
+        stale: agg.staleCount === members.length,
         deviceCount: members.length,
         staleCount: agg.staleCount,
       });
@@ -167,9 +198,13 @@ function handle(request: QueryRequest, fault: WorkerRequestMessage["fault"]): Qu
   }
 
   if (series.length === 0 && rows.length === 0) {
-    // Everything in scope is silent for the whole window, or the window predates the fleet.
-    const everReported = devices.some((d) => lastSeenAt(d, now) > request.from);
-    return { status: "empty", reason: everReported ? "no-data-in-range" : "never-reported", tookMs: took() };
+    // Every selected device has a bounded reporting history in this generator
+    // (even a "dead" device went silent at most ~12h ago — see fleet.ts's
+    // silenceFor) — there is no device that has genuinely never reported.
+    // A window this narrow finding nothing is always "not within this window",
+    // never "never reported"; that reason is kept for a real backend that can
+    // actually distinguish a device that has truly never phoned home.
+    return { status: "empty", reason: "no-data-in-range", tookMs: took() };
   }
 
   // Freshness is a property of the devices, not of the chart's bucket size.
@@ -194,9 +229,13 @@ function handle(request: QueryRequest, fault: WorkerRequestMessage["fault"]): Qu
   return { status: "ok", series, rows, freshness, tookMs: took() };
 }
 
-self.onmessage = (event: MessageEvent<WorkerRequestMessage>) => {
-  const { id, request, fault } = event.data;
-  const response = handle(request, fault);
-  const message: WorkerResponseMessage = { id, response };
-  (self as unknown as Worker).postMessage(message);
-};
+// Guarded so this module can be imported directly in a plain Node test
+// environment (no `self`) to exercise `handle` without a worker thread.
+if (typeof self !== "undefined") {
+  self.onmessage = (event: MessageEvent<WorkerRequestMessage>) => {
+    const { id, request, fault } = event.data;
+    const response = handle(request, fault);
+    const message: WorkerResponseMessage = { id, response };
+    (self as unknown as Worker).postMessage(message);
+  };
+}

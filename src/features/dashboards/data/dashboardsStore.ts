@@ -155,124 +155,144 @@ function persist(dashboard: Dashboard): void {
   });
 }
 
-export const useDashboard = create<DashboardState>((set, get) => ({
-  dashboard: seedDashboard(),
-  hydrated: false,
-  editingPanelId: null,
+export const useDashboard = create<DashboardState>((set, get) => {
+  /**
+   * The single write path every mutator funnels through. A dashboard that
+   * fails `dashboardSchema` must never reach state or storage: if it did, the
+   * *next* `hydrate()` would fail to parse it back and replace the whole
+   * saved dashboard with the seed — one bad edit (an emptied title, a resize
+   * past the schema's own height cap) would silently destroy every other
+   * panel the user has. Rejected edits are a no-op rather than a crash;
+   * giving the editor a visible "this can't be saved" message is a follow-up
+   * (see docs/playbooks/qa.md's G5), not something this guard does on its own.
+   */
+  function commit(next: Dashboard, extra?: Partial<Pick<DashboardState, "editingPanelId">>): void {
+    const parsed = dashboardSchema.safeParse(next);
+    if (!parsed.success) {
+      console.warn("Rejected a dashboard edit that would not validate; nothing was changed or saved.", parsed.error.issues);
+      return;
+    }
+    set({ dashboard: parsed.data, ...extra });
+    persist(parsed.data);
+  }
 
-  hydrate: async () => {
-    try {
-      const stored = (await idbGet(STORE_KEY)) as Persisted | undefined;
-      if (stored) {
-        const migrated = stored.version < SCHEMA_VERSION ? migrate(stored.version, stored.dashboard) : stored.dashboard;
-        const parsed = dashboardSchema.safeParse(migrated);
-        if (parsed.success) {
-          set({ dashboard: parsed.data, hydrated: true });
-          if (stored.version < SCHEMA_VERSION) persist(parsed.data);
-          return;
+  return {
+    dashboard: seedDashboard(),
+    hydrated: false,
+    editingPanelId: null,
+
+    hydrate: async () => {
+      try {
+        const stored = (await idbGet(STORE_KEY)) as Persisted | undefined;
+        if (stored) {
+          const migrated = stored.version < SCHEMA_VERSION ? migrate(stored.version, stored.dashboard) : stored.dashboard;
+          const parsed = dashboardSchema.safeParse(migrated);
+          if (parsed.success) {
+            set({ dashboard: parsed.data, hydrated: true });
+            if (stored.version < SCHEMA_VERSION) persist(parsed.data);
+            return;
+          }
+          // A stored dashboard that no longer validates is not silently dropped
+          // on the floor — it is replaced by the seed and the user is told.
+          console.warn("Stored dashboard failed validation; falling back to the seed.", parsed.error.issues);
         }
-        // A stored dashboard that no longer validates is not silently dropped
-        // on the floor — it is replaced by the seed and the user is told.
-        console.warn("Stored dashboard failed validation; falling back to the seed.", parsed.error.issues);
+      } catch {
+        // Ignore and fall through to the seed.
       }
-    } catch {
-      // Ignore and fall through to the seed.
-    }
-    set({ hydrated: true });
-  },
+      set({ hydrated: true });
+    },
 
-  addPanel: (spec) => {
-    const { dashboard } = get();
-    const boxes: Box[] = dashboard.panels.map((p) => ({ id: p.id, ...p.layout }));
-    const slot = findSlot(boxes, spec.layout.w, spec.layout.h);
-    const placed: PanelSpec = { ...spec, layout: { ...spec.layout, ...slot } };
-    const next = { ...dashboard, panels: [...dashboard.panels, placed] };
-    set({ dashboard: next });
-    persist(next);
-  },
+    addPanel: (spec) => {
+      const { dashboard } = get();
+      const boxes: Box[] = dashboard.panels.map((p) => ({ id: p.id, ...p.layout }));
+      const slot = findSlot(boxes, spec.layout.w, spec.layout.h);
+      const placed: PanelSpec = { ...spec, layout: { ...spec.layout, ...slot } };
+      commit({ ...dashboard, panels: [...dashboard.panels, placed] });
+    },
 
-  updatePanel: (id, patch) => {
-    const { dashboard } = get();
-    const next = {
-      ...dashboard,
-      panels: dashboard.panels.map((p) => (p.id === id ? { ...p, ...patch, id: p.id } : p)),
-    };
-    set({ dashboard: next });
-    persist(next);
-  },
+    updatePanel: (id, patch) => {
+      const { dashboard } = get();
+      commit({
+        ...dashboard,
+        panels: dashboard.panels.map((p) => (p.id === id ? { ...p, ...patch, id: p.id } : p)),
+      });
+    },
 
-  removePanel: (id) => {
-    const { dashboard } = get();
-    const remaining = dashboard.panels.filter((p) => p.id !== id);
-    const boxes = compact(remaining.map((p) => ({ id: p.id, ...p.layout })));
-    const next = {
-      ...dashboard,
-      panels: remaining.map((p) => {
-        const box = boxes.find((b) => b.id === p.id);
-        return box ? { ...p, layout: { x: box.x, y: box.y, w: box.w, h: box.h } } : p;
-      }),
-    };
-    set({ dashboard: next, editingPanelId: null });
-    persist(next);
-  },
-
-  duplicatePanel: (id) => {
-    const { dashboard, addPanel } = get();
-    const source = dashboard.panels.find((p) => p.id === id);
-    if (!source) return;
-    addPanel({ ...source, id: newPanelId(), title: `${source.title} (copy)` });
-  },
-
-  setLayouts: (boxes) => {
-    const { dashboard } = get();
-    const next = {
-      ...dashboard,
-      panels: dashboard.panels.map((p) => {
-        const box = boxes.find((b) => b.id === p.id);
-        return box ? { ...p, layout: { x: box.x, y: box.y, w: box.w, h: box.h } } : p;
-      }),
-    };
-    set({ dashboard: next });
-    persist(next);
-  },
-
-  setEditing: (id) => set({ editingPanelId: id }),
-
-  resetToSeed: () => {
-    const next = seedDashboard();
-    set({ dashboard: next, editingPanelId: null });
-    persist(next);
-  },
-
-  /** 24 panels, for measuring the performance budget rather than asserting it. */
-  loadStressDashboard: () => {
-    const fields: Array<[string, string, PanelSpec["viz"]]> = [
-      ["battery", "cell_temp_max_c", "timeseries"],
-      ["battery", "soc_pct", "timeseries"],
-      ["battery", "pack_voltage_v", "timeseries"],
-      ["motor", "motor_temp_c", "timeseries"],
-      ["motor", "rpm", "timeseries"],
-      ["vehicle", "speed_kmph", "timeseries"],
-      ["battery", "soh_pct", "stat"],
-      ["battery", "pack_current_a", "gauge"],
-    ];
-    const panels: PanelSpec[] = [];
-    for (let i = 0; i < 24; i++) {
-      const [stream, field, viz] = fields[i % fields.length]!;
-      panels.push(
-        makePanel({
-          title: `${field} #${i + 1}`,
-          viz,
-          stream,
-          field,
-          aggregation: "avg",
-          layout: { x: (i % 4) * 3, y: Math.floor(i / 4) * 5, w: 3, h: 5 },
-          createdBy: "seed",
-        }),
+    removePanel: (id) => {
+      const { dashboard } = get();
+      const remaining = dashboard.panels.filter((p) => p.id !== id);
+      const boxes = compact(remaining.map((p) => ({ id: p.id, ...p.layout })));
+      commit(
+        {
+          ...dashboard,
+          panels: remaining.map((p) => {
+            const box = boxes.find((b) => b.id === p.id);
+            return box ? { ...p, layout: { x: box.x, y: box.y, w: box.w, h: box.h } } : p;
+          }),
+        },
+        { editingPanelId: null },
       );
-    }
-    const next: Dashboard = { id: "stress", name: "24-panel stress test", panels };
-    set({ dashboard: next, editingPanelId: null });
-    persist(next);
-  },
-}));
+    },
+
+    duplicatePanel: (id) => {
+      const { dashboard, addPanel } = get();
+      const source = dashboard.panels.find((p) => p.id === id);
+      if (!source) return;
+      // Clamp rather than rely on commit()'s rejection: a title near the
+      // schema's 80-character cap should still produce a visible duplicate, not
+      // a click that silently does nothing.
+      const suffix = " (copy)";
+      const title =
+        source.title.length + suffix.length > 80 ? `${source.title.slice(0, 80 - suffix.length)}${suffix}` : `${source.title}${suffix}`;
+      addPanel({ ...source, id: newPanelId(), title });
+    },
+
+    setLayouts: (boxes) => {
+      const { dashboard } = get();
+      commit({
+        ...dashboard,
+        panels: dashboard.panels.map((p) => {
+          const box = boxes.find((b) => b.id === p.id);
+          return box ? { ...p, layout: { x: box.x, y: box.y, w: box.w, h: box.h } } : p;
+        }),
+      });
+    },
+
+    setEditing: (id) => set({ editingPanelId: id }),
+
+    resetToSeed: () => {
+      commit(seedDashboard(), { editingPanelId: null });
+    },
+
+    /** 24 panels, for measuring the performance budget rather than asserting it. */
+    loadStressDashboard: () => {
+      const fields: Array<[string, string, PanelSpec["viz"]]> = [
+        ["battery", "cell_temp_max_c", "timeseries"],
+        ["battery", "soc_pct", "timeseries"],
+        ["battery", "pack_voltage_v", "timeseries"],
+        ["motor", "motor_temp_c", "timeseries"],
+        ["motor", "rpm", "timeseries"],
+        ["vehicle", "speed_kmph", "timeseries"],
+        ["battery", "soh_pct", "stat"],
+        ["battery", "pack_current_a", "gauge"],
+      ];
+      const panels: PanelSpec[] = [];
+      for (let i = 0; i < 24; i++) {
+        const [stream, field, viz] = fields[i % fields.length]!;
+        panels.push(
+          makePanel({
+            title: `${field} #${i + 1}`,
+            viz,
+            stream,
+            field,
+            aggregation: "avg",
+            layout: { x: (i % 4) * 3, y: Math.floor(i / 4) * 5, w: 3, h: 5 },
+            createdBy: "seed",
+          }),
+        );
+      }
+      const next: Dashboard = { id: "stress", name: "24-panel stress test", panels };
+      commit(next, { editingPanelId: null });
+    },
+  };
+});

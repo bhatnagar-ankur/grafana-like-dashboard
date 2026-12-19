@@ -1,17 +1,38 @@
-# Dashlight
+# BytePrism
 
 A fleet telemetry dashboard for connected vehicles — a simplified, opinionated
 take on the Grafana model, built against an EV fleet domain.
 
 ```powershell
 npm install
+npx playwright install chromium   # once, for the E2E suite
 npm run dev        # http://localhost:5173
-npm run test       # 55 tests
+npm run test       # 67 unit + component tests
+npm run test:e2e   # 10 end-to-end journeys
 npm run typecheck
+npm run verify     # the full gate: typecheck, lint, tests, E2E
 npm run build      # type-check, then production build into dist/
 ```
 
 Node 20.19+ or 22.12+ (Vite 8). Commands shown for PowerShell; identical on bash.
+
+### Working with AI agents
+
+This repository is set up for AI-assisted development. Before your first change —
+human or agent — read [CLAUDE.md](CLAUDE.md): it holds the architecture rules,
+conventions, and the one mandate that is enforced mechanically (tests ship with
+the change).
+
+Seven role subagents live in `.claude/agents/` — product-manager, architect,
+tech-lead, ux-designer, qa-engineer, test-engineer, security-reviewer — each
+backed by a playbook in [docs/playbooks/](docs/playbooks/). Slash commands in
+`.claude/commands/` chain them: `/feature`, `/bugfix`, `/review`, `/adr`,
+`/test-gap`.
+
+A `Stop` hook (`.claude/hooks/require-tests.mjs`) refuses to end a Claude Code
+turn when files under `src/` or `api/` changed with no accompanying test. See
+[docs/adr/0001](docs/adr/0001-ai-agent-workflow.md) for why, and
+[docs/](docs/README.md) for the full map.
 
 ---
 

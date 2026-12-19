@@ -1,7 +1,7 @@
 /**
  * Ask bar — the primary way to add a panel.
  *
- * This is the feature that justifies the claim that Dashlight is easier than
+ * This is the feature that justifies the claim that BytePrism is easier than
  * Grafana: adding a panel is a sentence, and the form is the fallback for
  * precision rather than the only route.
  *

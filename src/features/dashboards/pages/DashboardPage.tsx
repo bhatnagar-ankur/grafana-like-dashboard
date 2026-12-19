@@ -81,7 +81,7 @@ export function DashboardPage() {
       </a>
 
       <header className="flex flex-wrap items-baseline gap-x-3 gap-y-1 px-5 pt-5 pb-2">
-        <h1 className="text-[19px] font-semibold tracking-[-0.01em]">Dashlight</h1>
+        <h1 className="text-[19px] font-semibold tracking-[-0.01em]">BytePrism</h1>
         <p className="text-[13px] text-muted">{dashboardName}</p>
         <span className="flex-1" />
         <p className="font-mono text-[12px] text-muted">

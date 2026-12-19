@@ -9,6 +9,7 @@
 
 import { useEffect, useRef } from "react";
 import { useScope } from "./data/scopeStore";
+import { FLEETS, getDevice } from "../../shared/catalog/fleet";
 import { RANGES, type RangeKey } from "../../shared/time";
 
 export function readScopeFromUrl(): Partial<{
@@ -20,10 +21,16 @@ export function readScopeFromUrl(): Partial<{
   const params = new URLSearchParams(window.location.search);
   const out: ReturnType<typeof readScopeFromUrl> = {};
 
+  // An unknown fleet id (a stale link, a typo) is dropped rather than
+  // adopted — every panel would otherwise land on "no devices match" with no
+  // control on the page able to explain or recover from it.
   const fleet = params.get("fleet");
-  if (fleet) out.fleetId = fleet;
+  if (fleet && FLEETS.some((f) => f.id === fleet)) out.fleetId = fleet;
 
-  if (params.has("device")) out.deviceId = params.get("device") || null;
+  if (params.has("device")) {
+    const device = params.get("device");
+    out.deviceId = device && getDevice(device) ? device : null;
+  }
   if (params.has("region")) out.region = params.get("region") || null;
 
   const range = params.get("range");
@@ -41,9 +48,16 @@ export function useUrlSync(): void {
     if (applied.current) return;
     applied.current = true;
     const parsed = readScopeFromUrl();
+    const targetFleetId = parsed.fleetId ?? scope.fleetId;
     if (parsed.fleetId) scope.setFleet(parsed.fleetId);
     if (parsed.region !== undefined) scope.setRegion(parsed.region);
-    if (parsed.deviceId !== undefined) scope.setDevice(parsed.deviceId);
+    if (parsed.deviceId !== undefined) {
+      // A device that exists but belongs to a different fleet than the one
+      // we are landing on is just as unusable as an unknown one — drop it
+      // rather than hand the scope bar a selection it cannot honestly show.
+      const device = parsed.deviceId ? getDevice(parsed.deviceId) : null;
+      scope.setDevice(device && device.fleetId === targetFleetId ? device.id : null);
+    }
     if (parsed.range) scope.setRange(parsed.range);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);

@@ -74,7 +74,7 @@ describe("draftToResult", () => {
     expect(out.kind).toBe("clarify");
   });
 
-  it("passes a model's own clarification straight through", () => {
+  it("passes a model's own clarification through when every option is real", () => {
     const out = draftToResult(
       {
         clarify: {
@@ -90,5 +90,35 @@ describe("draftToResult", () => {
     );
     expect(out.kind).toBe("clarify");
     if (out.kind === "clarify") expect(out.options).toHaveLength(2);
+  });
+
+  it("filters out a clarify option the model invented, rather than offering it to click", () => {
+    const out = draftToResult(
+      {
+        clarify: {
+          question: "Which temperature?",
+          options: [
+            { label: "Cell", stream: "battery", field: "cell_temp_max_c" },
+            { label: "Ghost", stream: "nope", field: "ghost_field" },
+          ],
+        },
+      },
+      "temperature",
+      "model",
+    );
+    // Only one option survived validation, which is not enough to ask a
+    // clarifying question — this must fall through to the ranked-guess path,
+    // never hand the bogus option back to be clicked.
+    if (out.kind === "clarify") {
+      for (const option of out.options) {
+        expect(option.stream).not.toBe("nope");
+      }
+    }
+  });
+
+  it("refuses a text field rather than inventing a numeric value for it", () => {
+    const out = draftToResult({ stream: "logs", field: "message" }, "log message", "local");
+    expect(out.kind).toBe("refuse");
+    if (out.kind === "refuse") expect(out.reason).toMatch(/text field/i);
   });
 });

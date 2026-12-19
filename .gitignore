@@ -22,3 +22,12 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# Claude Code test gate (per-session, not shared)
+.claude/.test-gate-baseline.json
+
+# Playwright
+test-results/
+playwright-report/
+blob-report/
+playwright/.cache/
